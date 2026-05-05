@@ -1,0 +1,19 @@
+{
+  "name": "telegram-binance-ml-bot",
+  "version": "1.1.0",
+  "description": "Telegram Binance Trading Bot with secure Express webhook and Python ML signal engine",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "nodemon index.js"
+  },
+  "dependencies": {
+    "binance-api-node": "^0.12.4",
+    "dotenv": "^17.0.0",
+    "express": "^4.19.2",
+    "node-telegram-bot-api": "^0.66.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.0"
+  }
+}
