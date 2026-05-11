@@ -9,6 +9,7 @@ function parseSimpleSignal(text) {
   return {
     type: "SIMPLE_LIMIT",
     side: normalizeSide(sideRaw),
+    direction: normalizeDirection(sideRaw),
     symbol: symbolRaw.toUpperCase(),
     entryPrice: Number(entryRaw),
     capitalPercent: Number(percentRaw),
@@ -25,6 +26,7 @@ function parseAdvancedSignal(text) {
   if (!main) return null;
 
   const side = normalizeSide(main[1]);
+  const direction = normalizeDirection(main[1]);
   const symbol = main[2].toUpperCase();
 
   const entry = extractNumber(clean, /ENTRADA\s*:\s*([\d.]+)/i);
@@ -35,8 +37,9 @@ function parseAdvancedSignal(text) {
   if (!entry || !sl || !tp) return null;
 
   return {
-    type: "ADVANCED_OCO",
+    type: "ADVANCED_TP_SL_MANUAL",
     side,
+    direction,
     symbol,
     entryPrice: entry,
     capitalPercent: percent || 5,
@@ -51,7 +54,7 @@ function extractNumber(text, regex) {
 }
 
 function normalizeSide(side) {
-  const value = side.toUpperCase();
+  const value = String(side || "").toUpperCase();
 
   if (value === "LONG" || value === "BUY") return "BUY";
   if (value === "SHORT" || value === "SELL") return "SELL";
@@ -59,10 +62,19 @@ function normalizeSide(side) {
   throw new Error(`Operación no soportada: ${side}`);
 }
 
+function normalizeDirection(side) {
+  const value = String(side || "").toUpperCase();
+
+  if (value === "LONG" || value === "BUY") return "LONG";
+  if (value === "SHORT" || value === "SELL") return "SHORT";
+
+  throw new Error(`Dirección no soportada: ${side}`);
+}
+
 function validateSignal(signal) {
   if (!signal) {
     throw new Error(
-      "Formato inválido. Usa: LONG BTCUSDT 65000 5% o LONG ETHUSDT ENTRADA:3000 SL:2900 TP:3200 5%"
+      "Formato inválido. Usa: LONG BTCUSDT 65000 5% o SHORT BTCUSDT ENTRADA:81000 SL:81500 TP:80000 2%"
     );
   }
 
@@ -78,7 +90,11 @@ function validateSignal(signal) {
     throw new Error("Porcentaje de capital inválido.");
   }
 
-  if (signal.type === "ADVANCED_OCO") {
+  if (signal.capitalPercent > 100) {
+    throw new Error("El porcentaje de capital no puede superar 100%.");
+  }
+
+  if (signal.type === "ADVANCED_TP_SL_MANUAL") {
     if (!Number.isFinite(signal.stopLoss) || signal.stopLoss <= 0) {
       throw new Error("Stop Loss inválido.");
     }
@@ -98,7 +114,13 @@ function validateSignal(signal) {
     }
 
     if (signal.side === "SELL") {
-      throw new Error("SHORT real no está soportado en Spot. Para SHORT necesitas Binance Futures o Margin.");
+      if (signal.stopLoss <= signal.entryPrice) {
+        throw new Error("Para SHORT, el SL debe ser mayor al precio de entrada.");
+      }
+
+      if (signal.takeProfit >= signal.entryPrice) {
+        throw new Error("Para SHORT, el TP debe ser menor al precio de entrada.");
+      }
     }
   }
 

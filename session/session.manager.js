@@ -250,7 +250,8 @@ async function canOpenTrade(signal) {
   const risk = validateTradeRisk({
     signal,
     availableUSDT,
-    baseCapital: session.baseCapital
+    baseCapital: session.baseCapital,
+    activeTrades: session.trades || []
   });
 
   return {
@@ -260,7 +261,7 @@ async function canOpenTrade(signal) {
   };
 }
 
-async function registerTrade(signal, result, source = "manual") {
+async function registerTrade(signal, result, source = "manual", risk = null) {
   const store = ensureStoreShape(readStore());
   const session = getActiveSession(store);
 
@@ -280,6 +281,13 @@ async function registerTrade(signal, result, source = "manual") {
     capitalPercent: signal.capitalPercent,
     stopLoss: signal.stopLoss || null,
     takeProfit: signal.takeProfit || null,
+
+    riskMode: risk?.mode || null,
+    riskAmount: risk?.tradeRisk || null,
+    activeRiskBefore: risk?.activeRiskBefore || null,
+    activeRiskAfter: risk?.activeRiskAfter || null,
+    estimatedQuantity: risk?.estimatedQuantity || null,
+    status: "OPEN",
 
     orderId: result?.entryResult?.order?.orderId || null,
     quantity: result?.entryResult?.payload?.quantity || null,
@@ -302,6 +310,157 @@ async function registerTrade(signal, result, source = "manual") {
   });
 
   return trade;
+}
+
+
+async function registerManualTrade(signal, source = "telegram_manual_guardian", risk = null, meta = {}) {
+  const store = ensureStoreShape(readStore());
+  const session = getActiveSession(store);
+
+  if (!session) {
+    throw new Error("No hay sesión activa para registrar la operación manual.");
+  }
+
+  const trade = {
+    id: `trade_${Date.now()}`,
+    source,
+    manualExecution: true,
+
+    symbol: signal.symbol,
+    side: signal.side,
+    direction: signal.direction || (signal.side === "SELL" ? "SHORT" : "LONG"),
+    type: signal.type,
+
+    entryPrice: signal.entryPrice,
+    capitalPercent: signal.capitalPercent,
+    stopLoss: signal.stopLoss || null,
+    takeProfit: signal.takeProfit || null,
+
+    riskMode: risk?.mode || null,
+    riskAmount: risk?.tradeRisk || null,
+    activeRiskBefore: risk?.activeRiskBefore || null,
+    activeRiskAfter: risk?.activeRiskAfter || null,
+    maxActiveRisk: risk?.maxActiveRisk || null,
+    estimatedQuantity: risk?.estimatedQuantity || null,
+    estimatedExposure: risk?.estimatedExposure || null,
+
+    status: "OPEN_MANUAL",
+    orderId: null,
+    quantity: risk?.estimatedQuantity || null,
+    quoteAmount: risk?.estimatedExposure || null,
+
+    note: meta.note || "Operación validada por bot para ejecución manual en Binance.",
+    createdAt: nowIso(),
+    openedAt: nowIso()
+  };
+
+  session.trades = Array.isArray(session.trades) ? session.trades : [];
+  session.trades.push(trade);
+
+  store.currentSession = session;
+  writeStore(store);
+
+  appendAudit({
+    type: "MANUAL_TRADE_VALIDATED_AND_REGISTERED",
+    sessionId: session.id,
+    trade,
+    createdAt: nowIso()
+  });
+
+  return trade;
+}
+
+async function cancelManualTrade(tradeId, { cancelledBy = "admin", reason = "No ejecutada manualmente" } = {}) {
+  const store = ensureStoreShape(readStore());
+  const session = getActiveSession(store);
+
+  if (!session) {
+    throw new Error("No hay sesión activa.");
+  }
+
+  const trades = Array.isArray(session.trades) ? session.trades : [];
+  const trade = trades.find((item) => item.id === tradeId);
+
+  if (!trade) {
+    throw new Error(`No se encontró la operación ${tradeId}.`);
+  }
+
+  if (!["OPEN_MANUAL", "OPEN", "ACTIVE", "VALIDATED_MANUAL"].includes(String(trade.status || "").toUpperCase())) {
+    throw new Error(`La operación ${tradeId} no está activa. Estado actual: ${trade.status}.`);
+  }
+
+  trade.status = "CANCELED_MANUAL";
+  trade.cancelledAt = nowIso();
+  trade.cancelledBy = cancelledBy;
+  trade.cancelReason = reason;
+
+  store.currentSession = session;
+  writeStore(store);
+
+  appendAudit({
+    type: "MANUAL_TRADE_CANCELED",
+    sessionId: session.id,
+    tradeId,
+    reason,
+    cancelledBy,
+    createdAt: nowIso()
+  });
+
+  return trade;
+}
+
+async function closeManualTrade(tradeId, { pnl = 0, closedBy = "admin", reason = "Cierre manual de operación" } = {}) {
+  const store = ensureStoreShape(readStore());
+  const session = getActiveSession(store);
+
+  if (!session) {
+    throw new Error("No hay sesión activa.");
+  }
+
+  const trades = Array.isArray(session.trades) ? session.trades : [];
+  const trade = trades.find((item) => item.id === tradeId);
+
+  if (!trade) {
+    throw new Error(`No se encontró la operación ${tradeId}.`);
+  }
+
+  if (!["OPEN_MANUAL", "OPEN", "ACTIVE", "VALIDATED_MANUAL"].includes(String(trade.status || "").toUpperCase())) {
+    throw new Error(`La operación ${tradeId} no está activa. Estado actual: ${trade.status}.`);
+  }
+
+  const realizedPnl = Number(pnl || 0);
+
+  trade.status = "CLOSED_MANUAL";
+  trade.realizedPnl = realizedPnl;
+  trade.closedAt = nowIso();
+  trade.closedBy = closedBy;
+  trade.closeReason = reason;
+
+  session.manualRealizedPnl = Number(session.manualRealizedPnl || 0) + realizedPnl;
+
+  store.currentSession = session;
+  writeStore(store);
+
+  appendAudit({
+    type: "MANUAL_TRADE_CLOSED",
+    sessionId: session.id,
+    tradeId,
+    realizedPnl,
+    closedBy,
+    reason,
+    createdAt: nowIso()
+  });
+
+  return trade;
+}
+
+async function getSessionTrades() {
+  const session = await updateSessionMetrics();
+  if (!session) return { session: null, trades: [] };
+  return {
+    session,
+    trades: Array.isArray(session.trades) ? session.trades : []
+  };
 }
 
 async function closeSessionManually({ device = "telegram", closedBy = "admin" } = {}) {
@@ -456,6 +615,10 @@ module.exports = {
   getSessionStatus,
   canOpenTrade,
   registerTrade,
+  registerManualTrade,
+  cancelManualTrade,
+  closeManualTrade,
+  getSessionTrades,
   closeSessionManually,
   closeSessionAutomatically,
   resetSessionStore,
